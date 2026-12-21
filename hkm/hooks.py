@@ -52,6 +52,7 @@ page_js = {
 
 # DocType-specific JavaScript
 doctype_js = {
+    "Delivery Note": "public/js/delivery_note.js",
     "Material Request": "public/js/material_request.js",
     "Purchase Order": "public/js/purchase_order.js",
     "Journal Entry": "public/js/journal_entry.js",
@@ -252,6 +253,10 @@ doc_events = {
     "Asset": {
         "on_submit": "hkm.erpnext___custom.extend.asset.on_submit",
         "validate": "hkm.erpnext___custom.extend.asset.validate",
+    },
+    "Delivery Note": {
+        # An amended note must not inherit the original's HKMH Material Request.
+        "before_insert": "hkm.hkm_integration.hkmh_material_request.clear_link_on_amend",
     },
 }
 

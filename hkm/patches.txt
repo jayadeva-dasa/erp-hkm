@@ -16,3 +16,4 @@ hkm.patches.jan_26.add_custom_tds
 hkm.patches.add_sales_invoice_print_format_to_pos_profile
 hkm.patches.jan_26.add_custom_html_filed_pos_closing_entry #7
 hkm.patches.feb_26.coorect_ded.correct_tree_structure
+hkm.patches.dec_26.add_hkmh_mr_link_field

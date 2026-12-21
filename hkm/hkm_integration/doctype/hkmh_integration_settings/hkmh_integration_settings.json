@@ -1,0 +1,226 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-18 15:10:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "connection_section",
+  "base_url",
+  "api_key",
+  "column_break_conn",
+  "api_secret",
+  "access_section",
+  "allowed_company",
+  "column_break_access",
+  "allowed_user",
+  "allowed_dn_statuses",
+  "mapping_section",
+  "mapping_supplier",
+  "mr_defaults_section",
+  "mr_company",
+  "mr_department",
+  "mr_cost_head",
+  "mr_cost_center",
+  "column_break_mr",
+  "mr_warehouse",
+  "mr_price_list",
+  "schedule_date_source",
+  "mr_schedule_days",
+  "mr_text_section",
+  "mr_title",
+  "mr_description",
+  "cancel_section",
+  "cascade_cancel"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled"
+  },
+  {
+   "fieldname": "connection_section",
+   "fieldtype": "Section Break",
+   "label": "HKMH ERP Connection"
+  },
+  {
+   "description": "Base URL of the HKM Hyderabad ERP, e.g. https://erp.hkmhyderabad.org (no trailing slash).",
+   "fieldname": "base_url",
+   "fieldtype": "Data",
+   "label": "Base URL",
+   "options": "URL"
+  },
+  {
+   "description": "API Key of the HKMH user the Material Request should be created by.",
+   "fieldname": "api_key",
+   "fieldtype": "Data",
+   "label": "API Key"
+  },
+  {
+   "fieldname": "column_break_conn",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "api_secret",
+   "fieldtype": "Password",
+   "label": "API Secret"
+  },
+  {
+   "fieldname": "access_section",
+   "fieldtype": "Section Break",
+   "label": "Who May Use The Button"
+  },
+  {
+   "description": "The button is only shown on Delivery Notes of this company.",
+   "fieldname": "allowed_company",
+   "fieldtype": "Link",
+   "label": "Allowed Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "column_break_access",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Only this user may press the button.",
+   "fieldname": "allowed_user",
+   "fieldtype": "Link",
+   "label": "Allowed User",
+   "options": "User"
+  },
+  {
+   "fieldname": "mapping_section",
+   "fieldtype": "Section Break",
+   "label": "Item Code Mapping"
+  },
+  {
+   "default": "Temples Religious Institutions Developement and Administrative Services",
+   "description": "On the HKMH side, an Item is matched when its Supplier Items table has this supplier and a Supplier Part No equal to the Tridas item code.",
+   "fieldname": "mapping_supplier",
+   "fieldtype": "Data",
+   "label": "Mapping Supplier (on HKMH)"
+  },
+  {
+   "description": "These values are records on the HKMH site, so they are plain text here, not links.",
+   "fieldname": "mr_defaults_section",
+   "fieldtype": "Section Break",
+   "label": "Material Request Defaults (HKMH)"
+  },
+  {
+   "fieldname": "mr_company",
+   "fieldtype": "Data",
+   "label": "Company"
+  },
+  {
+   "fieldname": "mr_department",
+   "fieldtype": "Data",
+   "label": "Department"
+  },
+  {
+   "fieldname": "mr_cost_center",
+   "fieldtype": "Data",
+   "label": "Cost Center",
+   "description": "Optional on HKMH. Leave blank unless accounts want a Cost Center set as well as the Cost Head."
+  },
+  {
+   "fieldname": "column_break_mr",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "mr_warehouse",
+   "fieldtype": "Data",
+   "label": "Set Warehouse"
+  },
+  {
+   "fieldname": "mr_price_list",
+   "fieldtype": "Data",
+   "label": "Buying Price List"
+  },
+  {
+   "default": "7",
+   "description": "Used only when Required By From is 'Days From Today', or as the last fallback.",
+   "fieldname": "mr_schedule_days",
+   "fieldtype": "Int",
+   "label": "Required By (days from today)"
+  },
+  {
+   "fieldname": "mr_text_section",
+   "fieldtype": "Section Break",
+   "label": "Subject and Description"
+  },
+  {
+   "fieldname": "mr_title",
+   "fieldtype": "Data",
+   "label": "Purpose Subject",
+   "description": "Goes to the HKMH field labelled 'Purpose Subject' (fieldname: purpose). Mandatory there."
+  },
+  {
+   "fieldname": "mr_description",
+   "fieldtype": "Small Text",
+   "label": "Purpose Description"
+  },
+  {
+   "default": "Completed",
+   "description": "Comma separated Delivery Note statuses that may be sent to HKMH. Note: Delivery Note has no 'Delivered' status; 'Completed' is the status a fully delivered note takes.",
+   "fieldname": "allowed_dn_statuses",
+   "fieldtype": "Data",
+   "label": "Allowed Delivery Note Statuses"
+  },
+  {
+   "fieldname": "cancel_section",
+   "fieldtype": "Section Break",
+   "label": "Cancellation"
+  },
+  {
+   "default": "1",
+   "description": "When the Delivery Note is cancelled, offer to cancel the Material Request on HKMH and everything raised against it.",
+   "fieldname": "cascade_cancel",
+   "fieldtype": "Check",
+   "label": "Offer To Cancel HKMH Documents"
+  },
+  {
+   "default": "Sales Invoice Date",
+   "description": "Where the Material Request's Required By date comes from. Sales Invoice Date uses the invoice's due date, falling back to its posting date. Falls back down the list if a source is empty, and is moved forward to today if the date has already passed.",
+   "fieldname": "schedule_date_source",
+   "fieldtype": "Select",
+   "label": "Required By From",
+   "options": "Sales Invoice Date\nSales Order Delivery Date\nDelivery Note Posting Date\nDays From Today"
+  },
+  {
+   "default": "Books Store",
+   "description": "HKMH 'Cost Head' (its own doctype, not Cost Center). Mandatory on the HKMH Material Request.",
+   "fieldname": "mr_cost_head",
+   "fieldtype": "Data",
+   "label": "Cost Head"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-18 15:10:00.000000",
+ "modified_by": "Administrator",
+ "module": "HKM Integration",
+ "name": "HKMH Integration Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
