@@ -4,19 +4,23 @@ frappe.ui.form.on("Delivery Note", {
 			return;
 		}
 
-		// Already sent across -- offer a link instead of the create button.
-		if (frm.doc.custom_hkmh_material_request) {
-			frm.add_custom_button(
-				__("HKMH Material Request"),
-				function () {
-					frappe.call({
-						method: "hkm.hkm_integration.hkmh_material_request.can_create",
-						args: { delivery_note: frm.doc.name },
-						callback: function (r) {
-							const base = (r.message && r.message.base_url) || "";
-							if (base) {
+		// The server decides; this only keeps the button hidden for everyone else.
+		frappe.call({
+			method: "hkm.hkm_integration.hkmh_material_request.can_create",
+			args: { delivery_note: frm.doc.name },
+			callback: function (r) {
+				const info = r.message || {};
+
+				// Already sent across -- offer a link instead of the create button.
+				if (frm.doc.custom_hkmh_material_request) {
+					frm.add_custom_button(
+						__("HKMH Material Request"),
+						function () {
+							if (info.base_url) {
 								window.open(
-									base + "/app/material-request/" + frm.doc.custom_hkmh_material_request,
+									info.base_url +
+										"/app/material-request/" +
+										frm.doc.custom_hkmh_material_request,
 									"_blank"
 								);
 							} else {
@@ -27,19 +31,12 @@ frappe.ui.form.on("Delivery Note", {
 								);
 							}
 						},
-					});
-				},
-				__("View")
-			);
-			return;
-		}
+						__("View")
+					);
+					return;
+				}
 
-		// The server decides; this only keeps the button hidden for everyone else.
-		frappe.call({
-			method: "hkm.hkm_integration.hkmh_material_request.can_create",
-			args: { delivery_note: frm.doc.name },
-			callback: function (r) {
-				if (!r.message || !r.message.allowed) {
+				if (!info.allowed) {
 					return;
 				}
 				frm.add_custom_button(__("Create HKMH MR"), function () {
@@ -49,9 +46,15 @@ frappe.ui.form.on("Delivery Note", {
 		});
 	},
 
-
-	// Cancelling the Delivery Note must also unwind what it created on HKMH.
-	// before_cancel is awaited, and frappe.validated = false aborts the cancel.
+	// Cancelling the Delivery Note also unwinds what it created on HKMH.
+	//
+	// The cancelling itself is done on the SERVER, by the on_cancel doc event,
+	// so that it happens however the note is cancelled -- list view, REST API
+	// or script, not only this form. What follows is a preview and a
+	// confirmation, nothing more: it shows what the server is about to do and
+	// lets the user back out. Backing out aborts the whole cancellation; there
+	// is no way to cancel the note while keeping the HKMH documents, because
+	// that is exactly the mismatch this is meant to prevent.
 	before_cancel: function (frm) {
 		if (!frm.doc.custom_hkmh_material_request) {
 			return;
@@ -66,12 +69,9 @@ frappe.ui.form.on("Delivery Note", {
 				callback: function (r) {
 					const info = r.message || {};
 
-					// A draft Material Request cannot be cancelled -- ERPNext only
-					// allows a draft to be deleted. Say so, so it is not left behind
-					// on HKMH unnoticed. This never blocks the cancel.
 					const draft_note = info.draft_material_request
 						? __(
-								"Material Request <b>{0}</b> on the HKM Hyderabad ERP is still in <b>Draft</b>.<br><br>A draft cannot be cancelled, so it has been left as it is. Open it on the HKMH ERP and delete it by hand if it is no longer needed.",
+								"Material Request <b>{0}</b> on the HKM Hyderabad ERP is still in <b>Draft</b>. A draft cannot be cancelled, so it will be left as it is -- delete it by hand on the HKMH ERP if it is no longer needed.",
 								[info.material_request]
 						  )
 						: "";
@@ -109,7 +109,7 @@ frappe.ui.form.on("Delivery Note", {
 						warning =
 							'<div class="alert alert-danger">' +
 							__(
-								"Some Payment Entries also settle other documents. These cannot be cancelled automatically."
+								"Some Payment Entries also settle other documents. Cancellation will be refused -- cancel those by hand on the HKMH ERP first."
 							) +
 							"</div>";
 					}
@@ -117,7 +117,7 @@ frappe.ui.form.on("Delivery Note", {
 						warning += '<div class="alert alert-warning">' + draft_note + "</div>";
 					}
 
-					let decided = false;
+					let proceed = false;
 
 					const d = new frappe.ui.Dialog({
 						title: __("Cancel HKMH documents?"),
@@ -141,57 +141,30 @@ frappe.ui.form.on("Delivery Note", {
 									lines.join("") +
 									"</tbody></table><p class='text-muted'>" +
 									__(
-										"They are cancelled first. If any one fails, nothing further is cancelled and this Delivery Note stays as it is."
+										"If anything cannot be cancelled, nothing is cancelled and this Delivery Note stays as it is."
 									) +
 									"</p>",
 							},
 						],
-						primary_action_label: __("Cancel All"),
+						primary_action_label: __("Cancel Everything"),
 						primary_action: function () {
-							decided = true;
+							proceed = true;
 							d.hide();
-							frappe.call({
-								method:
-									"hkm.hkm_integration.hkmh_material_request.cancel_hkmh_documents",
-								args: { delivery_note: frm.doc.name },
-								freeze: true,
-								freeze_message: __("Cancelling on HKMH ERP..."),
-								callback: function (res) {
-									if (res.exc) {
-										frappe.validated = false;
-									} else {
-										frappe.show_alert({
-											message: __("Cancelled {0} document(s) on HKMH", [
-												(res.message && res.message.count) || 0,
-											]),
-											indicator: "orange",
-										});
-									}
-									resolve();
-								},
-								error: function () {
-									frappe.validated = false;
-									resolve();
-								},
-							});
-						},
-						secondary_action_label: __("Keep Them"),
-						secondary_action: function () {
-							decided = true;
-							d.hide();
-							frappe.validated = false;
+							// The server's on_cancel hook does the work from here.
 							resolve();
+						},
+						secondary_action_label: __("Go Back"),
+						secondary_action: function () {
+							d.hide();
 						},
 					});
 
 					d.$wrapper.on("hidden.bs.modal", function () {
-						// Closing by X or Esc must not silently cancel the note.
-						// A button press has already decided the outcome.
-						if (decided) {
-							return;
+						// Closing by X, Esc or "Go Back" must not cancel the note.
+						if (!proceed) {
+							frappe.validated = false;
+							resolve();
 						}
-						frappe.validated = false;
-						resolve();
 					});
 
 					d.show();

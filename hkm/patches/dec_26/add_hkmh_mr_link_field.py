@@ -29,11 +29,15 @@ def execute():
 		]
 	}
 
-	try:
-		create_custom_fields(custom_fields, update=True)
-		print("✓ Delivery Note HKMH Material Request field created")
-	except Exception:
-		frappe.log_error(
-			title="HKMH MR link field patch failed",
-			message=frappe.get_traceback(),
-		)
+	# Deliberately not wrapped in try/except.  Frappe marks a patch as done
+	# unless it raises, so swallowing the error here would record a failure as
+	# a success and never run again -- leaving the Delivery Note without the
+	# field that stops the same note being sent to HKMH twice.
+	create_custom_fields(custom_fields, update=True)
+
+	if not frappe.get_meta("Delivery Note", cached=False).has_field(
+		"custom_hkmh_material_request"
+	):
+		frappe.throw("Delivery Note custom_hkmh_material_request was not created")
+
+	print("✓ Delivery Note HKMH Material Request field created")

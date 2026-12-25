@@ -257,6 +257,9 @@ doc_events = {
     "Delivery Note": {
         # An amended note must not inherit the original's HKMH Material Request.
         "before_insert": "hkm.hkm_integration.hkmh_material_request.clear_link_on_amend",
+        # Unwinds the HKMH documents. On the server, so that cancelling from the
+        # list view, the REST API or a script behaves the same as from the form.
+        "on_cancel": "hkm.hkm_integration.hkmh_material_request.cancel_hkmh_on_delivery_note_cancel",
     },
 }
 

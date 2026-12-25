@@ -22,6 +22,8 @@ SETTINGS_DOCTYPE = "HKMH Integration Settings"
 LINK_FIELD = "custom_hkmh_material_request"
 REQUEST_TIMEOUT = 30
 CHUNK_SIZE = 50
+# Seconds to wait for another request to let go of the same Delivery Note.
+LOCK_TIMEOUT = 60
 
 
 # ---------------------------------------------------------------- settings --
@@ -85,7 +87,13 @@ def _error_message(response):
 
 
 def _request_raw(settings, method, path, **kwargs):
-	"""Make a request. Returns (ok, payload) or (False, message) instead of throwing."""
+	"""Make a request.
+
+	Returns (ok, payload, status_code) instead of throwing.  `status_code` is
+	None when the request never reached the server, so a caller can tell
+	"HKMH said no" apart from "HKMH could not be asked" -- the two must never
+	be treated the same (see _remote_docstatus).
+	"""
 	url = settings.base_url.rstrip("/") + path
 	try:
 		response = requests.request(
@@ -96,8 +104,10 @@ def _request_raw(settings, method, path, **kwargs):
 			title="HKMH integration: connection failed",
 			message="{0} {1}\n{2}".format(method, url, frappe.get_traceback()),
 		)
-		return False, _("Could not reach the HKMH ERP at {0}. {1}").format(
-			settings.base_url, exc
+		return (
+			False,
+			_("Could not reach the HKMH ERP at {0}. {1}").format(settings.base_url, exc),
+			None,
 		)
 
 	if response.status_code >= 400:
@@ -107,18 +117,24 @@ def _request_raw(settings, method, path, **kwargs):
 				method, url, response.status_code, (response.text or "")[:4000]
 			),
 		)
-		return False, _("HTTP {0}: {1}").format(
-			response.status_code, _error_message(response)
+		return (
+			False,
+			_("HTTP {0}: {1}").format(response.status_code, _error_message(response)),
+			response.status_code,
 		)
 
 	try:
-		return True, response.json()
+		return True, response.json(), response.status_code
 	except ValueError:
-		return False, _("The HKMH ERP returned a response that could not be read.")
+		return (
+			False,
+			_("The HKMH ERP returned a response that could not be read."),
+			response.status_code,
+		)
 
 
 def _call(settings, method, path, **kwargs):
-	ok, payload = _request_raw(settings, method, path, **kwargs)
+	ok, payload, _status = _request_raw(settings, method, path, **kwargs)
 	if not ok:
 		frappe.throw(payload)
 	return payload
@@ -137,15 +153,31 @@ def _query_child(settings, child_doctype, parent_doctype, filters, fields):
 
 
 def _remote_docstatus(settings, doctype, name):
-	ok, payload = _request_raw(
+	"""0 draft, 1 submitted, 2 cancelled, or None when the document is gone.
+
+	Anything else -- a timeout, a 403, HKMH being down -- throws.  Returning
+	None there would read as "nothing to cancel", and the document would be
+	left alive on HKMH while the Delivery Note cancelled, with no warning.
+	"""
+	ok, payload, status = _request_raw(
 		settings,
 		"GET",
 		"/api/resource/{0}/{1}".format(quote(doctype), quote(name)),
 		params={"fields": json.dumps(["name", "docstatus"])},
 	)
-	if not ok:
+
+	if ok:
+		return (payload.get("data") or {}).get("docstatus")
+
+	if status == 404:
 		return None
-	return (payload.get("data") or {}).get("docstatus")
+
+	frappe.throw(
+		_(
+			"Could not check {0} {1} on the HKM Hyderabad ERP, so it is not safe to "
+			"continue.<br><br>{2}<br><br>Try again once the HKMH ERP is reachable."
+		).format(doctype, name, payload)
+	)
 
 
 # ------------------------------------------------------------ item mapping --
@@ -228,7 +260,26 @@ def _allowed_statuses(settings):
 	return {part.strip() for part in raw.split(",") if part.strip()}
 
 
+def _check_link_field_exists(doc):
+	"""The link field is what stops a Delivery Note being sent twice.
+
+	If its patch never ran, the Material Request would be created on HKMH and
+	there would be nowhere to record it -- so the same note could be sent over
+	and over.  Checked before any remote call, never after.
+	"""
+	if not doc.meta.has_field(LINK_FIELD):
+		frappe.throw(
+			_(
+				"The Delivery Note is missing the field {0}, so an HKMH Material "
+				"Request cannot be recorded against it.<br><br>Run <b>bench migrate</b> "
+				"on this site, then try again."
+			).format(frappe.bold(LINK_FIELD))
+		)
+
+
 def _check_allowed(doc, settings):
+	_check_link_field_exists(doc)
+
 	if frappe.session.user != settings.allowed_user:
 		frappe.throw(
 			_("Only {0} can create an HKMH Material Request.").format(settings.allowed_user),
@@ -280,7 +331,10 @@ def can_create(delivery_note):
 		and doc.status in _allowed_statuses(settings)
 		and not doc.get(LINK_FIELD)
 	)
-	return {"allowed": bool(allowed), "base_url": settings.base_url if allowed else None}
+	# base_url goes back whether or not the button is offered: the form also
+	# needs it to build the "View" link for a note that has already been sent,
+	# and `allowed` is false in exactly that case.
+	return {"allowed": bool(allowed), "base_url": settings.base_url}
 
 
 # ------------------------------------------------------------------- main ---
@@ -377,6 +431,36 @@ def create_hkmh_material_request(delivery_note):
 	settings = _get_settings()
 	_check_allowed(doc, settings)
 
+	# Hold the Delivery Note for the length of the call.  Without this, a
+	# double-click sends two requests: the second reads the link field before
+	# the first has written it, and HKMH ends up with two Material Requests.
+	try:
+		doc.lock(timeout=LOCK_TIMEOUT)
+	except frappe.DocumentLockedError:
+		frappe.throw(
+			_(
+				"This Delivery Note is already being sent to the HKMH ERP. "
+				"Wait for that to finish, then reload the page."
+			)
+		)
+
+	try:
+		return _create_hkmh_material_request(doc, settings)
+	finally:
+		doc.unlock()
+
+
+def _create_hkmh_material_request(doc, settings):
+	# Read the link straight from the database, inside the lock.  `doc` was
+	# loaded before the lock was taken, so its copy may already be stale.
+	existing = frappe.db.get_value("Delivery Note", doc.name, LINK_FIELD)
+	if existing:
+		frappe.throw(
+			_("HKMH Material Request {0} was already created from this Delivery Note.").format(
+				existing
+			)
+		)
+
 	# Roll up the Delivery Note lines by item code, in stock UOM.
 	quantities = {}
 	for row in doc.items:
@@ -439,19 +523,40 @@ def create_hkmh_material_request(delivery_note):
 	}
 	payload = {key: value for key, value in payload.items() if value not in (None, "")}
 
-	result = _call(
+	ok, result, status = _request_raw(
 		settings,
 		"POST",
 		"/api/resource/Material Request",
 		data=json.dumps(payload, default=str),
 	)
 
+	if not ok:
+		if status is None:
+			# The reply never came back.  HKMH may or may not have created the
+			# Material Request, and we have no way to tell from here.  Say so
+			# plainly rather than inviting a retry that could duplicate it.
+			frappe.log_error(
+				title="HKMH integration: create may have succeeded",
+				message="Delivery Note {0}\n{1}".format(doc.name, result),
+			)
+			frappe.throw(
+				_(
+					"No reply came back from the HKM Hyderabad ERP.<br><br>"
+					"A Material Request <b>may still have been created</b> there. "
+					"Check the HKMH ERP before trying again -- a second attempt "
+					"would create a duplicate.<br><br>{0}"
+				).format(result)
+			)
+		frappe.throw(result)
+
 	material_request = (result.get("data") or {}).get("name")
 	if not material_request:
 		frappe.throw(_("The HKMH ERP did not return a Material Request name."))
 
-	if doc.meta.has_field(LINK_FIELD):
-		doc.db_set(LINK_FIELD, material_request, update_modified=False)
+	# Record it immediately and commit, so nothing later in this request can
+	# roll back the link and leave the remote Material Request orphaned.
+	doc.db_set(LINK_FIELD, material_request, update_modified=False)
+	frappe.db.commit()
 
 	url = "{0}/app/material-request/{1}".format(
 		settings.base_url.rstrip("/"), material_request
@@ -577,9 +682,24 @@ def trace_hkmh_documents(settings, material_request):
 
 @frappe.whitelist()
 def preview_hkmh_cancellation(delivery_note):
-	"""What would be cancelled on HKMH if this Delivery Note were cancelled."""
+	"""What would be cancelled on HKMH if this Delivery Note were cancelled.
+
+	Read-only, but it reaches into the HKMH ERP with the privileged key and
+	hands back document names from it, so it is restricted to the same user
+	who is allowed to cancel.  Permission to read the Delivery Note is not
+	permission to see HKMH's purchase and payment records.
+	"""
 	doc = frappe.get_doc("Delivery Note", delivery_note)
 	doc.check_permission("read")
+
+	settings_doc = frappe.get_cached_doc(SETTINGS_DOCTYPE)
+	if frappe.session.user != settings_doc.allowed_user:
+		frappe.throw(
+			_("Only {0} can view the HKMH documents for this Delivery Note.").format(
+				settings_doc.allowed_user
+			),
+			frappe.PermissionError,
+		)
 
 	material_request = doc.get(LINK_FIELD)
 	if not material_request:
@@ -609,23 +729,66 @@ def preview_hkmh_cancellation(delivery_note):
 	return chain
 
 
-@frappe.whitelist()
-def cancel_hkmh_documents(delivery_note):
-	"""Cancel the HKMH Material Request and everything raised against it."""
-	doc = frappe.get_doc("Delivery Note", delivery_note)
-	doc.check_permission("read")
+def cancel_hkmh_on_delivery_note_cancel(doc, method=None):
+	"""doc_events on_cancel hook for Delivery Note.
 
-	settings = _get_settings()
-	if frappe.session.user != settings.allowed_user:
-		frappe.throw(
-			_("Only {0} can cancel the HKMH documents.").format(settings.allowed_user),
-			frappe.PermissionError,
-		)
+	This is the only thing that cancels on HKMH.  It lives here, on the
+	server, so that cancelling from the list view, the REST API or a script
+	unwinds HKMH exactly as the form does -- the form's dialog is now only a
+	preview and a confirmation.
 
+	Raising here aborts the Delivery Note's cancellation and rolls the
+	database back, so the two sides cannot drift apart.
+	"""
 	material_request = doc.get(LINK_FIELD)
 	if not material_request:
-		frappe.throw(_("This Delivery Note has no HKMH Material Request."))
+		return
 
+	settings = frappe.get_cached_doc(SETTINGS_DOCTYPE)
+	if not settings.enabled or not settings.cascade_cancel:
+		# Deliberately not an error: the Delivery Note must still cancel.  But
+		# say so, because HKMH is now out of step and someone has to fix it.
+		frappe.log_error(
+			title="HKMH integration: cascade cancel skipped",
+			message=(
+				"Delivery Note {0} was cancelled but {1} was left alone on HKMH "
+				"because the integration is disabled or cascade cancel is off."
+			).format(doc.name, material_request),
+		)
+		frappe.msgprint(
+			_(
+				"HKMH Material Request <b>{0}</b> has <b>not</b> been cancelled, because "
+				"cascade cancel is switched off. Cancel it by hand on the HKMH ERP."
+			).format(material_request),
+			title=_("HKMH not updated"),
+			indicator="orange",
+		)
+		return
+
+	# Runs last: ERPNext's own DeliveryNote.on_cancel (stock ledger and its
+	# validations) has already succeeded by this point, because doc_events
+	# fire after the controller's own method.
+	#
+	# One gap remains, and it cannot be closed from here.  Frappe's
+	# check_no_back_links_exist() runs immediately AFTER on_cancel, so a
+	# Delivery Note held by a back-link is refused only once these remote
+	# cancellations have been sent -- and an HTTP call cannot be rolled back
+	# with the database.  The window is small but real; if it ever happens the
+	# Error Log below is the record of what was cancelled on HKMH.
+	try:
+		_cancel_hkmh_chain(doc, _get_settings(), material_request)
+	except Exception:
+		frappe.log_error(
+			title="HKMH integration: cascade cancel failed",
+			message="Delivery Note {0}, Material Request {1}\n{2}".format(
+				doc.name, material_request, frappe.get_traceback()
+			),
+		)
+		raise
+
+
+def _cancel_hkmh_chain(doc, settings, material_request):
+	"""Cancel the HKMH Material Request and everything raised against it."""
 	chain = trace_hkmh_documents(settings, material_request)
 
 	if chain["shared_payments"]:
@@ -646,13 +809,15 @@ def cancel_hkmh_documents(delivery_note):
 		for name in chain[key]:
 			targets.append((doctype, name))
 
-	if _remote_docstatus(settings, "Material Request", material_request) == 1:
+	# Throws if HKMH cannot be reached, rather than guessing "nothing to do".
+	mr_docstatus = _remote_docstatus(settings, "Material Request", material_request)
+	if mr_docstatus == 1:
 		targets.append(("Material Request", material_request))
 
 	cancelled = []
 	failure = None
 	for doctype, name in targets:
-		ok, payload = _request_raw(
+		ok, payload, _status = _request_raw(
 			settings,
 			"POST",
 			"/api/method/frappe.client.cancel",
@@ -674,6 +839,29 @@ def cancel_hkmh_documents(delivery_note):
 				"The Delivery Note has NOT been cancelled. Finish on the HKMH ERP by "
 				"hand, then cancel this Delivery Note again."
 			).format(done, failure["document"], failure["error"])
+		)
+
+	# A draft cannot be cancelled on HKMH, only deleted.  Warn here rather
+	# than in the form, so the warning is given however the Delivery Note was
+	# cancelled -- from the list view or the API just as much as the form.
+	if mr_docstatus == 0:
+		frappe.msgprint(
+			_(
+				"Material Request <b>{0}</b> on the HKM Hyderabad ERP is still in "
+				"<b>Draft</b>. A draft cannot be cancelled, so it has been left as it "
+				"is. Delete it by hand on the HKMH ERP if it is no longer needed."
+			).format(material_request),
+			title=_("HKMH Material Request still in Draft"),
+			indicator="orange",
+		)
+
+	if cancelled:
+		frappe.msgprint(
+			_("Cancelled {0} document(s) on the HKM Hyderabad ERP:<br>{1}").format(
+				len(cancelled), "<br>".join(cancelled)
+			),
+			title=_("HKMH updated"),
+			indicator="orange",
 		)
 
 	return {"cancelled": cancelled, "count": len(cancelled)}

@@ -10,8 +10,20 @@ class HKMHIntegrationSettings(Document):
 	def validate(self):
 		if self.base_url:
 			self.base_url = self.base_url.strip().rstrip("/")
-			if not self.base_url.startswith(("http://", "https://")):
-				frappe.throw(_("Base URL must start with http:// or https://"))
+			# The API key and secret travel in a header on every request.  Over
+			# http:// they would cross the network in clear text, so https is
+			# required -- except against a machine that never leaves this host.
+			local = self.base_url.startswith(
+				("http://localhost", "http://127.0.0.1", "http://[::1]")
+			)
+			if not self.base_url.startswith("https://") and not local:
+				frappe.throw(
+					_(
+						"Base URL must start with <b>https://</b>. The API key and secret "
+						"are sent on every request and must not travel unencrypted. "
+						"(http:// is accepted only for localhost, for testing.)"
+					)
+				)
 
 		if self.enabled:
 			missing = [
